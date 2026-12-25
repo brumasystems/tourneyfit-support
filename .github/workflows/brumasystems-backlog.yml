@@ -1,0 +1,54 @@
+name: BrumaSystems Backlog
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+
+jobs:
+  backlog:
+    if: github.repository_owner == 'brumasystems' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Obtener acceso temporal al proyecto
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23liY4r4q2g1IOshZp
+          permission-issues: read
+          permission-organization-projects: write
+
+      - name: Incorporar las issues al proyecto de BrumaSystems
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=$(gh api graphql -f query='
+            query { organization(login:"brumasystems") {
+              projectV2(number:1) { id viewerCanUpdate }
+            }}' --jq '.data.organization.projectV2 | select(.viewerCanUpdate) | .id')
+          test -n "$project"
+
+          # La ejecución manual recupera las issues abiertas que falten.
+          if [[ "$GITHUB_EVENT_NAME" == "issues" ]]; then
+            jq -er '.issue.node_id' "$GITHUB_EVENT_PATH" > issues.txt
+          else
+            gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+              --jq '.[] | select(.pull_request == null) | .node_id' > issues.txt
+          fi
+
+          # GitHub devuelve el elemento existente si ya está en el proyecto.
+          # El proyecto asigna Backlog al añadir un elemento nuevo.
+          while read -r issue; do
+            gh api graphql -f project="$project" -f issue="$issue" -f query='
+              mutation($project:ID!, $issue:ID!) {
+                addProjectV2ItemById(input:{projectId:$project, contentId:$issue}) {
+                  item { id }
+                }
+              }' --jq '.data.addProjectV2ItemById.item.id'
+          done < issues.txt
+          echo "Issues procesadas: $(wc -l < issues.txt)"
